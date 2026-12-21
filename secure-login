@@ -1,0 +1,541 @@
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+
+
+def read_line(prompt: str) -> str:
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    data = sys.stdin.buffer.readline()
+    return data.decode("utf-8", errors="replace").rstrip("\r\n") if data else ""
+
+
+class SecureLogin:
+    def __init__(self, accounts_file: str = "accounts.json", log_file: str = "secure_login.log", max_attempts: int = 3, iterations: int = 200_000) -> None:
+        self.accounts_file = accounts_file
+        self.log_file = log_file
+        self.max_attempts = max_attempts
+        self.iterations = iterations
+        self.accounts = self._load_accounts()
+
+    def _now(self) -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    def _log(self, event: str, username: str, detail: str = "") -> None:
+        record = {"time": self._now(), "event": event, "user": username, "detail": detail}
+        with open(self.log_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+    def _load_accounts(self) -> dict:
+        if not os.path.exists(self.accounts_file):
+            return {}
+        with open(self.accounts_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_accounts(self) -> None:
+        tmp = self.accounts_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.accounts, f, indent=2)
+        os.replace(tmp, self.accounts_file)
+
+    @staticmethod
+    def valid_password(pw: str) -> tuple[bool, str]:
+        if len(pw) < 10:
+            return False, "Password must be at least 10 characters."
+        if not re.search(r"[A-Z]", pw):
+            return False, "Password needs an uppercase letter."
+        if not re.search(r"[a-z]", pw):
+            return False, "Password needs a lowercase letter."
+        if not re.search(r"\d", pw):
+            return False, "Password needs a digit."
+        if not re.search(r"[^A-Za-z0-9]", pw):
+            return False, "Password needs a special character."
+        return True, "OK"
+
+    def _hash(self, pw: str, salt_hex: str | None = None, iters: int | None = None) -> tuple[str, str]:
+        salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+        n = iters if iters is not None else self.iterations
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, n)
+        return salt.hex(), dk.hex()
+
+    def create_account(self, username: str, password: str) -> tuple[bool, str]:
+        username = username.strip()
+        if not username:
+            self._log("create_account_FAIL", username, "Empty username")
+            return False, "Username cannot be empty."
+        if username in self.accounts:
+            self._log("create_account_FAIL", username, "Already exists")
+            return False, "Account already exists."
+
+        ok, msg = self.valid_password(password)
+        if not ok:
+            self._log("create_account_FAIL", username, msg)
+            return False, msg
+
+        salt_hex, hash_hex = self._hash(password)
+        self.accounts[username] = {
+            "salt": salt_hex,
+            "hash": hash_hex,
+            "iterations": self.iterations,
+            "failed": 0,
+            "locked": False,
+            "created_at": self._now(),
+        }
+        self._save_accounts()
+        self._log("create_account_OK", username, "Created")
+        return True, "Account Created."
+
+    def login(self, username: str, password: str) -> tuple[bool, str]:
+        username = username.strip()
+        acc = self.accounts.get(username)
+        if not acc:
+            self._log("LOGIN_FAIL", username, "Unknown user")
+            return False, "Invalid username or password."
+        if acc["locked"]:
+            self._log("LOGIN_LOCKED", username, "Account locked")
+            return False, "Account is locked."
+
+        _, candidate = self._hash(password, acc["salt"], acc.get("iterations", self.iterations))
+        if hmac.compare_digest(candidate, acc["hash"]):
+            acc["failed"] = 0
+            self._save_accounts()
+            self._log("LOGIN_OK", username, "Authenticated")
+            return True, "Login successful."
+
+        acc["failed"] += 1
+        if acc["failed"] >= self.max_attempts:
+            acc["locked"] = True
+            self._save_accounts()
+            self._log("ACCOUNT_LOCKED", username, f"Failed {acc['failed']} times")
+            return False, "Invalid password. Account is now locked."
+
+        self._save_accounts()
+        left = self.max_attempts - acc["failed"]
+        self._log("LOGIN_FAIL", username, f"Attempt {acc['failed']}/{self.max_attempts}")
+        return False, f"Invalid password. {left} attempt(s) left."
+
+    def investigate_a_log_file(self, username: str) -> tuple[bool, str]:
+        username = username.strip()
+        acc = self.accounts.get(username)
+        if not acc:
+            self._log("UNLOCK_FAIL", username, "Unknown user")
+            return False, "Account not found."
+        acc["locked"] = False
+        acc["failed"] = 0
+        self._save_accounts()
+        self._log("ACCOUNT_UNLOCKED", username, "Unlocked")
+        return True, "Account unlocked."
+
+
+def main() -> None:
+    app = SecureLogin()
+    print("=== SecureLogin ===")
+    while True:
+        print("\n1. create account\n2. Login\n3. Investigate a log file\n4. Quit")
+        choice = read_line("Choose: ").strip()
+        if choice == "1":
+            u = read_line("Username: ")
+            p = read_line("Password: ")
+            _, msg = app.create_account(u, p)
+            print(msg)
+        elif choice == "2":
+            u = read_line("Username: ")
+            p = read_line("Password: ")
+            _, msg = app.login(u, p)
+            print(msg)
+        elif choice == "3":
+            u = read_line("Username: ")
+            _, msg = app.investigate_a_log_file(u)
+            print(msg)
+        elif choice == "4":
+            break
+        else:
+            print("Invalid choice.")
+
+
+if __name__ == "__main__":
+    main()
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+
+
+def read_line(prompt: str) -> str:
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    data = sys.stdin.buffer.readline()
+    return data.decode("utf-8", errors="replace").rstrip("\r\n") if data else ""
+
+
+class SecureLogin:
+    def __init__(
+        self,
+        accounts_file: str = "accounts.json",
+        log_file: str = "secure_login.log",
+        max_attempts: int = 3,
+        iterations: int = 200_000,
+    ) -> None:
+        self.accounts_file = accounts_file
+        self.log_file = log_file
+        self.max_attempts = max_attempts
+        self.iterations = iterations
+        self.accounts = self._load_accounts()
+
+    def _now(self) -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    def _log(self, event: str, username: str, detail: str = "") -> None:
+        record = {"time": self._now(), "event": event, "user": username, "detail": detail}
+        with open(self.log_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+    def _load_accounts(self) -> dict:
+        if not os.path.exists(self.accounts_file):
+            return {}
+        with open(self.accounts_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def _save_accounts(self) -> None:
+        tmp = self.accounts_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.accounts, f, indent=2)
+        os.replace(tmp, self.accounts_file)
+
+    @staticmethod
+    def valid_password(pw: str) -> tuple[bool, str]:
+        if len(pw) < 10:
+            return False, "Password must be at least 10 characters."
+        if not re.search(r"[A-Z]", pw):
+            return False, "Password needs an uppercase letter."
+        if not re.search(r"[a-z]", pw):
+            return False, "Password needs a lowercase letter."
+        if not re.search(r"\d", pw):
+            return False, "Password needs a digit."
+        if not re.search(r"[^A-Za-z0-9]", pw):
+            return False, "Password needs a special character."
+        return True, "OK"
+
+    def _hash(self, pw: str, salt_hex: str | None = None, iters: int | None = None) -> tuple[str, str]:
+        salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+        n = iters if iters is not None else self.iterations
+        dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, n)
+        return salt.hex(), dk.hex()
+
+    def create_account(self, username: str, password: str) -> tuple[bool, str]:
+        username = username.strip()
+        if not username:
+            self._log("create_account_FAIL", username, "Empty username")
+            return False, "Username cannot be empty."
+        if username in self.accounts:
+            self._log("create_account_FAIL", username, "Already exists")
+            return False, "Account already exists."
+
+        ok, msg = self.valid_password(password)
+        if not ok:
+            self._log("create_account_FAIL", username, msg)
+            return False, msg
+
+        salt_hex, hash_hex = self._hash(password)
+        self.accounts[username] = {
+            "salt": salt_hex,
+            "hash": hash_hex,
+            "iterations": self.iterations,
+            "failed": 0,
+            "locked": False,
+            "created_at": self._now(),
+        }
+        self._save_accounts()
+        self._log("create_account_OK", username, "Created")
+        return True, "Account Created."
+
+    def login(self, username: str, password: str) -> tuple[bool, str]:
+        username = username.strip()
+        acc = self.accounts.get(username)
+        if not acc:
+            self._log("LOGIN_FAIL", username, "Unknown user")
+            return False, "Invalid username or password."
+        if acc["locked"]:
+            self._log("LOGIN_LOCKED", username, "Account locked")
+            return False, "Account is locked."
+
+        _, candidate = self._hash(password, acc["salt"], acc.get("iterations", self.iterations))
+        if hmac.compare_digest(candidate, acc["hash"]):
+            acc["failed"] = 0
+            self._save_accounts()
+            self._log("LOGIN_OK", username, "Authenticated")
+            return True, "Login successful."
+
+        acc["failed"] += 1
+        if acc["failed"] >= self.max_attempts:
+            acc["locked"] = True
+            self._save_accounts()
+            self._log("ACCOUNT_LOCKED", username, f"Failed {acc['failed']} times")
+            return False, "Invalid password. Account is now locked."
+
+        self._save_accounts()
+        left = self.max_attempts - acc["failed"]
+        self._log("LOGIN_FAIL", username, f"Attempt {acc['failed']}/{self.max_attempts}")
+        return False, f"Invalid password. {left} attempt(s) left."
+
+    def investigate_a_log_file(
+        self,
+        evidence_file: str = "attack.log",
+        report_file: str = "case_report.txt",
+    ) -> tuple[bool, str]:
+        if not os.path.exists(evidence_file):
+            msg = f"Evidence file not found: {evidence_file}"
+            self._log("INVESTIGATE_FAIL", "analyst", msg)
+            return False, msg
+
+        entries: list[dict] = []
+        malformed_lines = 0
+        ip_pattern = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+        kv_user_pattern = re.compile(r"\b(?:user|username|account)=([^\s,;]+)", re.IGNORECASE)
+        kv_ip_pattern = re.compile(r"\b(?:ip|src|source|client|remote)=([^\s,;]+)", re.IGNORECASE)
+        kv_status_pattern = re.compile(
+            r"\b(?:status|event|result|outcome)=(success|ok|login_ok|authenticated|fail|failed|login_fail|locked)\b",
+            re.IGNORECASE,
+        )
+        syslog_pattern = re.compile(
+            r"^(?P<time>\S+)\s+(?:\S+\s+)?(?:Failed|Accepted)\s+password\s+for\s+(?:invalid\s+user\s+)?(?P<user>\S+)\s+from\s+(?P<ip>\S+)",
+            re.IGNORECASE,
+        )
+
+        with open(evidence_file, "r", encoding="utf-8", errors="replace") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line:
+                    continue
+
+                entry: dict | None = None
+
+                # 1. JSON line format (e.g., SecureLogin log format or structured JSON)
+                if line.startswith("{"):
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            ts = str(obj.get("time") or obj.get("timestamp") or obj.get("@timestamp") or "unknown")
+                            user = str(obj.get("user") or obj.get("username") or obj.get("account") or "").strip()
+                            event = str(obj.get("event") or obj.get("status") or obj.get("action") or "").strip()
+                            detail = str(obj.get("detail") or obj.get("message") or obj.get("reason") or "").strip()
+                            ip = str(obj.get("ip") or obj.get("source_ip") or obj.get("src_ip") or "").strip()
+                            if not ip:
+                                m_ip = ip_pattern.search(f"{detail} {line}")
+                                if m_ip:
+                                    ip = m_ip.group(0)
+                            entry = {
+                                "time": ts,
+                                "user": user or "<unknown>",
+                                "event": event or "UNKNOWN",
+                                "detail": detail,
+                                "ip": ip or "<unknown>",
+                                "raw": line,
+                            }
+                    except json.JSONDecodeError:
+                        entry = None
+
+                # 2. Common auth/syslog lines ("Failed password for ... from <ip>")
+                if entry is None:
+                    m_sys = syslog_pattern.match(line)
+                    if m_sys:
+                        is_ok = line.lower().startswith("accepted") or "accepted password" in line.lower()
+                        entry = {
+                            "time": m_sys.group("time"),
+                            "user": m_sys.group("user").strip(),
+                            "event": "LOGIN_OK" if is_ok else "LOGIN_FAIL",
+                            "detail": line,
+                            "ip": m_sys.group("ip").strip(),
+                            "raw": line,
+                        }
+
+                # 3. Delimited / key-value / plain text fallback
+                if entry is None:
+                    parts = [p.strip() for p in re.split(r"\s*\|\s*|\s+-\s+", line)]
+                    ts = parts[0] if len(parts) >= 2 else "unknown"
+                    user_m = kv_user_pattern.search(line)
+                    ip_m = kv_ip_pattern.search(line) or ip_pattern.search(line)
+                    status_m = kv_status_pattern.search(line)
+
+                    user = user_m.group(1).strip() if user_m else ""
+                    if not user and len(parts) >= 3:
+                        user = parts[2]
+
+                    event_raw = status_m.group(1).upper() if status_m else ""
+                    if not event_raw and len(parts) >= 2:
+                        event_raw = parts[1].upper()
+
+                    ip = ip_m.group(1).strip() if ip_m else "<unknown>"
+                    entry = {
+                        "time": ts,
+                        "user": user or "<unknown>",
+                        "event": event_raw or "EVENT",
+                        "detail": line,
+                        "ip": ip,
+                        "raw": line,
+                    }
+
+                if not entry:
+                    malformed_lines += 1
+                    continue
+                entries.append(entry)
+
+        if not entries:
+            msg = f"No parseable log records found in {evidence_file}."
+            self._log("INVESTIGATE_FAIL", "analyst", msg)
+            return False, msg
+
+        def is_success(e: dict) -> bool:
+            ev = e["event"].upper()
+            det = e["detail"].lower()
+            if any(k in ev for k in ("FAIL", "LOCK", "DENY", "INVALID", "ERR")):
+                return False
+            if any(k in ev for k in ("LOGIN_OK", "AUTH_OK", "SUCCESS", "ACCEPTED", "AUTHENTICATED")):
+                return True
+            if "login successful" in det or "authenticated" in det or "accepted password" in det:
+                return True
+            return False
+
+        ip_counts: Counter[str] = Counter()
+        ip_users: defaultdict[str, set[str]] = defaultdict(set)
+        ip_successes: defaultdict[str, list[dict]] = defaultdict(list)
+        account_attempts: Counter[str] = Counter()
+        account_failures: Counter[str] = Counter()
+        account_successes: defaultdict[str, list[dict]] = defaultdict(list)
+        all_successes: list[dict] = []
+
+        for e in entries:
+            user = e["user"] if e["user"] else "<unknown>"
+            ip = e["ip"] if e["ip"] else "<unknown>"
+            account_attempts[user] += 1
+            if ip != "<unknown>":
+                ip_counts[ip] += 1
+                ip_users[ip].add(user)
+
+            if is_success(e):
+                all_successes.append(e)
+                account_successes[user].append(e)
+                if ip != "<unknown>":
+                    ip_successes[ip].append(e)
+            else:
+                account_failures[user] += 1
+
+        # Identify most likely attacker (highest activity / broadest account targeting)
+        if ip_counts:
+            top_ip, top_ip_count = ip_counts.most_common(1)[0]
+            attacker_summary = f"{top_ip} ({top_ip_count} observed events across {len(ip_users[top_ip])} account(s))"
+            other_ips = [f"{ip} ({cnt})" for ip, cnt in ip_counts.most_common()[1:]]
+        else:
+            top_ip = "<unknown>"
+            top_user = account_failures.most_common(1)[0][0] if account_failures else "<unknown>"
+            attacker_summary = f"No source IP recorded in log (highest failed actor/user: {top_user})"
+            other_ips = []
+
+        accounts_tried = [u for u, _ in account_attempts.most_common()]
+        compromised = "YES" if all_successes else "NO"
+        first_time = entries[0]["time"]
+        last_time = entries[-1]["time"]
+
+        report_lines = [
+            "============================================================",
+            "               OFFICIAL SECURITY CASE REPORT                ",
+            "============================================================",
+            f"Generated (UTC) : {self._now()}",
+            f"Evidence File   : {evidence_file}",
+            f"Observation Span: {first_time} -> {last_time}",
+            f"Total Records   : {len(entries)} (unparsed/blank skipped: {malformed_lines})",
+            "",
+            "--- 1. WHO IS THE ATTACKER? ---",
+            f"Primary Suspect : {attacker_summary}",
+            f"Other Source IPs: {', '.join(other_ips) if other_ips else 'None observed'}",
+            "",
+            "--- 2. WHICH ACCOUNTS DID THEY TRY? ---",
+            f"Unique Accounts : {len(accounts_tried)}",
+        ]
+
+        for acc_name in accounts_tried:
+            fails = account_failures[acc_name]
+            succs = len(account_successes[acc_name])
+            total = account_attempts[acc_name]
+            report_lines.append(
+                f"  - {acc_name}: {total} attempt(s) ({fails} failed/other, {succs} successful)"
+            )
+
+        report_lines.extend([
+            "",
+            "--- 3. DID THEY GET IN, AND WHEN? ---",
+            f"Breach Outcome  : {compromised}",
+        ])
+
+        if all_successes:
+            for s in all_successes:
+                report_lines.append(
+                    f"  - SUCCESS at {s['time']} | Account: {s['user']} | Source IP: {s['ip']} | Detail: {s['detail']}"
+                )
+        else:
+            report_lines.append("  - No successful authentication events were recorded in the evidence.")
+
+        report_lines.extend([
+            "",
+            "--- 4. CHRONOLOGICAL EVIDENCE LOG ---",
+        ])
+        for idx, e in enumerate(entries, start=1):
+            flag = "[SUCCESS]" if is_success(e) else "[EVENT]"
+            report_lines.append(
+                f"{idx:03d}. {flag} {e['time']} | user={e['user']} | ip={e['ip']} | event={e['event']} | {e['detail']}"
+            )
+
+        report_lines.append("============================================================")
+        report_text = "\n".join(report_lines) + "\n"
+
+        tmp_report = report_file + ".tmp"
+        with open(tmp_report, "w", encoding="utf-8") as f:
+            f.write(report_text)
+        os.replace(tmp_report, report_file)
+
+        self._log(
+            "INVESTIGATE_OK",
+            "analyst",
+            f"Analyzed {evidence_file} ({len(entries)} records); breach={compromised}; report={report_file}",
+        )
+        return True, f"Investigation complete. Report written to '{report_file}'.\n\n{report_text}"
+
+
+def main() -> None:
+    app = SecureLogin()
+    print("=== SecureLogin ===")
+    while True:
+        print("\n1. create account\n2. Login\n3. Investigate a log file\n4. Quit")
+        choice = read_line("Choose: ").strip()
+        if choice == "1":
+            u = read_line("Username: ")
+            p = read_line("Password: ")
+            _, msg = app.create_account(u, p)
+            print(msg)
+        elif choice == "2":
+            u = read_line("Username: ")
+            p = read_line("Password: ")
+            _, msg = app.login(u, p)
+            print(msg)
+        elif choice == "3":
+            ev_path = read_line("Evidence log file [attack.log]: ").strip() or "attack.log"
+            rep_path = read_line("Output report file [case_report.txt]: ").strip() or "case_report.txt"
+            _, msg = app.investigate_a_log_file(ev_path, rep_path)
+            print(msg)
+        elif choice == "4":
+            break
+        else:
+            print("Invalid choice.")
+
+
+if __name__ == "__main__":
+    main()
