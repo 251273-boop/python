@@ -1,0 +1,291 @@
+import hmac
+import json
+import re
+import hashlib
+from datetime import datetime, timezone
+
+
+ACCOUNTS_FILE = "accounts.json"
+LOG_FILE = "attack.log"
+ATTACK_LOG_FILE = "attack.log"
+REPORT_FILE = "case_report.txt"
+ITERATIONS = 100_000
+MAX_ATTEMPTS = 3
+
+def _now() :
+    return datetime.now(timezone.utc).isoformat()
+
+def _log(event: str, username: str, detail: str = "", log_file: str = LOG_FILE) :
+    record = {"time": _now(), "event": event, "user": username, "detail": detail}
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+def _load_accounts(accounts_file: str = ACCOUNTS_FILE) :
+    try:
+        with open(accounts_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError):
+        return {}
+
+
+
+def _save_accounts(accounts: dict, accounts_file: str = ACCOUNTS_FILE):
+    with open(accounts_file, "w", encoding="utf-8") as f:
+        json.dump(accounts, f, indent=2)
+
+def valid_password(pw: str) :
+    if len(pw) < 8:
+        return False, "Password must be at least 8 characters."
+    if not re.search(r"[A-Z]", pw):
+        return False, "Password needs an uppercase letter."
+    if not re.search(r"[a-z]", pw):
+        return False, "Password needs a lowercase letter."
+    if not re.search(r"\d", pw):
+        return False, "Password needs a digit."
+    if not re.search(r"[^A-Za-z0-9]", pw):
+        return False, "Password needs a special character."
+    return True, "OK"
+
+
+def _hash(
+    pw: str,
+    iters: int | None = None,
+    default_iterations: int = ITERATIONS,):
+    n = iters if iters is not None else default_iterations
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), b"", n)
+    return dk.hex()
+
+
+def create_account(
+    username: str,
+    password: str,
+    accounts: dict | None = None,
+    accounts_file: str = ACCOUNTS_FILE,
+    log_file: str = LOG_FILE,
+    iterations: int = ITERATIONS,) :
+    if accounts is None:
+        accounts = _load_accounts(accounts_file)
+    username = username.strip()
+    if not username:
+        _log("create_account_FAIL", username, "Empty username", log_file)
+        return False, "Username cannot be empty."
+    if username in accounts:
+        _log("create_account_FAIL", username, "Already exists", log_file)
+        return False, "Account already exists."
+
+    ok, msg = valid_password(password)
+    if not ok:
+        _log("create_account_FAIL", username, msg, log_file)
+        return False, msg
+
+    hash_hex = _hash(password, default_iterations=iterations)
+    accounts[username] = {
+        "hash": hash_hex,
+        "iterations": iterations,
+        "failed": 0,
+        "locked": False,
+        "created_at": _now(),}
+    _save_accounts(accounts, accounts_file)
+    _log("create_account_OK", username, "Created", log_file)
+    return True, "Account Created."
+
+
+def login(
+    username: str,
+    password: str,
+    accounts: dict | None = None,
+    accounts_file: str = ACCOUNTS_FILE,
+    log_file: str = LOG_FILE,
+    iterations: int = ITERATIONS,
+    max_attempts: int = MAX_ATTEMPTS,
+) :
+    if accounts is None:
+        accounts = _load_accounts(accounts_file)
+    username = username.strip()
+    acc = accounts.get(username)
+    if not acc:
+        _log("LOGIN_FAIL", username, "Unknown user", log_file)
+        return False, "Invalid username or password."
+    if acc["locked"]:
+        _log("LOGIN_LOCKED", username, "Account locked", log_file)
+        return False, "Account is locked."
+
+    candidate = _hash(password, acc.get("iterations", iterations), iterations)
+    if hmac.compare_digest(candidate, acc["hash"]):
+        acc["failed"] = 0
+        _save_accounts(accounts, accounts_file)
+        _log("LOGIN_OK", username, "Authenticated", log_file)
+        return True, "Login successful."
+
+    acc["failed"] += 1
+    if acc["failed"] >= max_attempts:
+        acc["locked"] = True
+        _save_accounts(accounts, accounts_file)
+        _log("ACCOUNT_LOCKED", username, f"Failed {acc['failed']} times", log_file)
+        return False, "Invalid password. Account is now locked."
+
+    _save_accounts(accounts, accounts_file)
+    left = max_attempts - acc["failed"]
+    _log("LOGIN_FAIL", username, f"Attempt {acc['failed']}/{max_attempts}", log_file)
+    return False, f"Invalid password. {left} attempt(s) left."
+
+
+
+
+def investigate_log_file(filename):
+    try:
+        with open(filename, "r", encoding="utf-8") as f:
+            lines = [line.strip() for line in f if line.strip()]
+    except FileNotFoundError:
+        print("File not found.")
+        return
+
+    failed_attempts = 0
+    failed_by_ip = {}
+    targeted_accounts = []
+    breach_line = None
+    breached_user = None
+
+    for line in lines:
+        parts = line.split()
+        # Expected format: HH:MM:SS STATUS user=NAME ip=IP
+        if len(parts) < 4:
+            continue
+
+        status = parts[1]
+        user = parts[2].replace("user=", "")
+        ip = parts[3].replace("ip=", "")
+
+        if user not in targeted_accounts:
+            targeted_accounts.append(user)
+
+        if status == "FAILED":
+            failed_attempts += 1
+            failed_by_ip[ip] = failed_by_ip.get(ip, 0) + 1
+        elif status == "SUCCESS" and breach_line is None:
+            breach_line = line
+            breached_user = user
+
+    # Find IP with the most failed attempts
+    attacker_ip = "none"
+    max_fails = -1
+    for ip, count in failed_by_ip.items():
+        if count > max_fails or (count == max_fails and ip < attacker_ip):
+            max_fails = count
+            attacker_ip = ip
+
+    accounts_text = ", ".join(targeted_accounts) if targeted_accounts else "none"
+
+    report_lines = [
+        "==========================================",
+        "CASE REPORT - SecureLogin",
+        "==========================================",
+        f"Evidence file: {filename}",
+        f"Lines in the log: {len(lines)}",
+        f"Failed attempts: {failed_attempts}",
+        "Failed attempts by ip:",
+    ]
+
+    for ip in sorted(failed_by_ip, key=lambda x: (-failed_by_ip[x], x)):
+        report_lines.append(f"{ip} {failed_by_ip[ip]}")
+
+    report_lines.append(f"Attacker ip: {attacker_ip}")
+    report_lines.append(f"Accounts targeted: {accounts_text}")
+
+    if breach_line:
+        report_lines.append(f"BREACH: {breach_line}")
+        report_lines.append(f"VERDICT: The attacker broke into the account {breached_user}.")
+        report_lines.append(f"ACTION: Block {attacker_ip} and change the password of {breached_user}.")
+    else:
+        report_lines.append("BREACH: none")
+        report_lines.append("VERDICT: The attack failed. No account was broken.")
+        report_lines.append(f"ACTION: Block {attacker_ip}.")
+
+    report_lines.append("==========================================")
+
+    report = "\n".join(report_lines)
+    print(report)
+
+    with open("report.txt", "w", encoding="utf-8") as out:
+        out.write(report + "\n")
+
+    print("Report saved to report.txt")
+
+
+
+
+  
+def _investigate_evidence(entries: str = ATTACK_LOG_FILE, report_file: str = REPORT_FILE):
+    entries, tried_accounts, successes, sources = [], [], [], []
+    with open("attack.log", "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            entries.append(rec)
+            user = str(rec.get("user", "")).strip()
+            if user and user not in tried_accounts:
+                tried_accounts.append(user)
+            for k in ("attacker", "ip", "source", "src", "actor"):
+                if rec.get(k) and f"{k}={rec[k]}" not in sources:
+                    sources.append(f"{k}={rec[k]}")
+            ev = str(rec.get("event", "")).upper()
+            det = str(rec.get("detail", "")).lower()
+            if ev in {"LOGIN_OK", "AUTH_OK", "LOGIN_SUCCESS", "SUCCESS"} or ("fail" not in ev and "authenticated" in det):
+                successes.append((str(rec.get("time", "UNKNOWN")), user or "<unknown>", ev, det))
+
+    attacker = ", ".join(sources) if sources else f"Unidentified source across {len(entries)} log event(s)"
+    accounts_str = ", ".join(tried_accounts) if tried_accounts else "None"
+    if successes:
+        entry_str = "YES — " + ", ".join(f"{t} (user: {u})" for t, u, _, _ in successes)
+    else:
+        entry_str = "NO"
+
+    report = "\n".join([
+        "OFFICIAL CASE REPORT",
+        f"Evidence: attack.log",
+        f"Who is the attacker? {attacker}",
+        f"Which accounts did they try? {accounts_str}",
+        f"Did they get in, and when? {entry_str}",
+    ]) + "\n"
+
+    with open(report_file, "w", encoding="utf-8") as out:
+        out.write(report)
+    return report      
+
+def main():
+    accounts = _load_accounts()
+    print("=== SecureLogin ===") 
+    while True:
+        print("\n1. create account\n2. Login\n3. Investigate a log file\n4. Quit")
+        choice = input("Choose: ").strip()
+        if choice == "1":
+            u = input("Enter your username: ").strip()
+            p = input("Password: ")
+            _, msg = create_account(u, p, accounts)
+            print(msg)
+        elif choice == "2":
+            u = input("Enter your username: ").strip()
+            p = input("Password: ")
+            _, msg = login(u, p, accounts)
+            print(msg)
+        elif choice == "3":
+                    report = _investigate_evidence(ATTACK_LOG_FILE, REPORT_FILE)
+                    print("\n" + report)
+                    print(f"تم حفظ التقرير في {REPORT_FILE}")
+        
+                    print(msg)
+        elif choice == "4":
+           print("bye!")
+           break
+        else:
+            print("Unknown choice.")
+
+
+
+if __name__ == "__main__":
+    main()
