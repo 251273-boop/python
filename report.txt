@@ -1,0 +1,20 @@
+==========================================
+      CASE REPORT  -  SecureLogin
+==========================================
+Evidence file:      attak.log
+Lines in the log:   25
+Failed attempts:    19
+
+Failed attempts by ip:
+   203.0.113.9 12
+   198.51.100.235
+   198.51.100.41
+   192.0.2.5   1
+
+Attacker ip:        203.0.113.9
+Accounts targeted:  admin, root, test, guest
+BREACH:             02:31:27 SUCCESS user=admin ip=203.0.113.9
+
+VERDICT: The attacker broke into the account admin.
+ACTION:  Block 203.0.113.9 and change the password of admin.
+==========================================
