@@ -1,0 +1,5 @@
+OFFICIAL CASE REPORT
+Evidence: attack.log
+Who is the attacker? Unidentified source across 3 log event(s)
+Which accounts did they try? hh
+Did they get in, and when? YES — 2025-12-29T11:56:39.877709+00:00 (user: hh)
