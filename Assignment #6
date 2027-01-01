@@ -1,0 +1,26 @@
+# fix_the_policy.py
+# Check a new password against an example policy and classify its length.
+MIN_LENGTH = 12
+
+username = input("Username: ")
+password = input("New password: ")
+
+if len(password) < MIN_LENGTH:
+    print("- Too short.")
+
+if password == username:
+    print("- Same as the username.")
+
+if len(password) >= 16:
+    strength = "long"
+elif len(password) >= MIN_LENGTH:
+    strength = "acceptable"
+else:
+    strength = "short"
+
+print(f"Length: {len(password)} ({strength})")
+#Issues Found
+#Missing colon (SyntaxError): Line 7 (if len(password) < MIN_LENGTH) is missing a trailing :.
+#Unreachable elif branch: In the strength check, len(password) >= MIN_LENGTH (12) is checked before len(password) >= 16. Any password of 16 or more characters is already at least 12 characters, so strength = "long" never runs. Check >= 16 first.
+#Misplaced print statement: print(f"Length: {len(password)} ({strength})") is indented inside else:, so it only executes when the password is under 12 characters
+#Mutually exclusive policy checks (logic improvement): Using elif password == username: skips the username check whenever the password is too short. Using independent if statements reports every policy issue that applies.
